@@ -189,11 +189,18 @@ def _targets(pair, start, end):
         return _listed(pair, start, end)
     if pair.cross:
         return _cross(pair, start, end)
+    if pair.cocoa:
+        # Окна — контракты CC Мосбиржи, CC@IFUS (непрерывный, без окна); Si — у пары USD.
+        from market.cocoa import ICE_CODE
+        ice = Instrument.objects.filter(pair=pair, code=ICE_CODE).exclude(finam_symbol="").first()
+        windows = [item for item, _optional in _brent(pair, start, end) if item.kind == Instrument.Kind.FUTURE]
+        return [(item, True) for item in windows] + ([(ice, True)] if ice is not None else []) + _quarters(_owner("USD"), start, end)
     if pair.spotfx:
         # Кварталы — у USD, CNY, EUR; спот USDCNY/EURUSD не из Finam: онлайн — run_live, история — import_tv.
         from market.spotfx import SPOTFX
         spec = SPOTFX[pair.code]
-        return [target for code in (spec["a_owner"], spec["c_owner"]) for target in _quarters(_owner(code), start, end)]
+        return [target for code in (spec["a_owner"], spec["c_owner"])
+                for target in _quarters(_owner(code), start, end, early=bool(pair.base))]
     if pair.ngnymex:
         return _ngnymex(pair, start, end)
     if pair.foreign_source == "TRI":

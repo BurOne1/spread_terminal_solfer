@@ -24,6 +24,7 @@ Django + PostgreSQL, данные Finam Trade API, Мосбиржи, ЦБ и Byb
 | SI6E | Si × 6E − Eu, 6E — CME, пункты Eu | нет, fair = 0 |
 | CRSISPOT | CR × USDCNY × 1000 − Si, спот USDCNY из FX_CHECK_URL, пункты Si | нет, fair = 0 |
 | SIEUSPOT | Si × EURUSD − Eu, спот EURUSD из FX_CHECK_URL, пункты Eu | нет, fair = 0 |
+| CCSI | CC MOEX × 1 000 000 / CC@IFUS − Si: курс в какао против Si, пункты Si; ICE — непрерывный CC@IFUS (последняя цена), склейка после 1-го рабочего дня месяца CC Мосбиржи (`market/cocoa.py`) | нет, fair = 0 |
 | NGCAL | календарь NG Мосбиржи одним инструментом (NGX6NGZ6), $/MMBtu | нет, fair = 0 |
 | NGNYMEX | NG Мосбиржи − NG NYMEX месяцем позже (NGZ6 ↔ NGF27), $/MMBtu | нет, fair = 0 |
 | NGNYMEX2 | то же на следующих контрактах обеих ног (в окне NGX6: NGZ6 ↔ NGF27), вкладка Second | нет, fair = 0 |
@@ -87,7 +88,7 @@ python manage.py migrate
 python manage.py add_usd | add_eur | add_gold | add_silver | add_tri | add_btc   # нужные пары
 python manage.py add_seconds        # календари и треугольники на секондах, после базовых пар
 python manage.py add_brent          # BR − BZ NYMEX и месячные контракты
-python manage.py add_extra_spreads  # CRCNH, SI6E, NGCAL, NGNYMEX, TRIGDS, CRSISPOT, SIEUSPOT
+python manage.py add_extra_spreads  # CRCNH, SI6E, NGCAL, NGNYMEX, TRIGDS, CRSISPOT, SIEUSPOT, CCSI
 python manage.py add_seconds        # ещё раз после add_extra_spreads: NGNYMEX2 нужна NGNYMEX
 python manage.py sync_rates
 python manage.py sync_funding

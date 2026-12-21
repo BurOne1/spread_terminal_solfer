@@ -33,20 +33,37 @@ SPOTFX = {
         "title": "Si × EURUSD − Eu", "a": "Si", "c": "Eu", "spot": "EURUSD", "mult": 1,
         "a_owner": "USD", "c_owner": "EUR", "note": "рубли за 1000 евро, пункты Eu",
     },
+    "CREUSPOT": {
+        "title": "CR × USDCNY × EURUSD − Eu", "a": "CR", "c": "Eu",
+        "spot": "USDCNY", "extra_spot": "EURUSD", "mult": 1000,
+        "a_owner": "CNY", "c_owner": "EUR", "note": "рубли за 1000 евро, пункты Eu",
+    },
 }
+
+for front, spec in list(SPOTFX.items()):
+    SPOTFX[front + "2"] = {**spec, "base": front, "title": spec["title"] + " (секонд)"}
+
+SPOT_OWNERS = {"USDCNY": "CRSISPOT", "EURUSD": "SIEUSPOT"}
+
+
+def tickers(code):
+    spec = SPOTFX[code]
+    return (spec["spot"], spec["extra_spot"]) if "extra_spot" in spec else (spec["spot"],)
 
 
 def deps(code):
-    """Пары, чьи свечи меняют спред: сама пара (спот) и владельцы кварталов."""
+    """Владельцы квартальных ног и общих спот-курсов, чьи свечи меняют спред."""
     spec = SPOTFX[code]
-    return (code, spec["a_owner"], spec["c_owner"])
+    return (spec["a_owner"], spec["c_owner"], *(SPOT_OWNERS[ticker] for ticker in tickers(code)))
 
 
 def ensure(pair):
     """Спот пары в базе: USDCNY или EURUSD, без символа Finam. Вернуть инструмент."""
-    spec = SPOTFX[pair.code]
+    ticker = SPOTFX[pair.code]["spot"]
+    if pair.code != SPOT_OWNERS[ticker]:
+        return Instrument.objects.filter(code=ticker).first()
     instrument, _created = Instrument.objects.update_or_create(
-        code=spec["spot"],
+        code=ticker,
         defaults={"pair": pair, "kind": Instrument.Kind.SPOT, "finam_symbol": "", "lot": 1},
     )
     return instrument

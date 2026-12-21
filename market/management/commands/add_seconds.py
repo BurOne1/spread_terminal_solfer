@@ -26,12 +26,6 @@ SECONDS = (
 )
 # Газ на следующих контрактах: окна и ноги у NGNYMEX, см. market/ngnymex.py.
 NG_SECOND = ("NGNYMEX2", "NGNYMEX", "NG MOEX − NG NYMEX, следующие")
-LEVELS = {
-    "long_levels": {"signed": True, "values": [-0.001]},
-    "short_levels": {"signed": True, "values": [0.001]},
-    "long_tp": {"signed": True, "values": [0.00025]},
-    "short_tp": {"signed": True, "values": [-0.00025]},
-}
 
 
 class Command(BaseCommand):
@@ -63,8 +57,6 @@ class Command(BaseCommand):
                     "active": True,
                 },
             )
-            if created:
-                Pair.objects.filter(pk=pair.pk).update(**LEVELS)
             self.stdout.write(f"{code} {'создана' if created else 'обновлена'}: {title}, кварталы {base.code}")
         for code, base_code, title in SECONDS:
             base = Pair.objects.filter(code=base_code).first()
@@ -89,11 +81,6 @@ class Command(BaseCommand):
                     "active": True,
                 },
             )
-            if created:
-                Pair.objects.filter(pk=pair.pk).update(
-                    long_levels=base.long_levels, short_levels=base.short_levels,
-                    long_tp=base.long_tp, short_tp=base.short_tp,
-                )
             self.stdout.write(f"{code} {'создана' if created else 'обновлена'}: {title}")
         code, base_code, title = NG_SECOND
         base = Pair.objects.filter(code=base_code).first()
@@ -109,11 +96,6 @@ class Command(BaseCommand):
                     "quote": base.quote, "lot": base.lot, "future_scale": base.future_scale, "active": True,
                 },
             )
-            if created:
-                Pair.objects.filter(pk=pair.pk).update(
-                    long_levels=base.long_levels, short_levels=base.short_levels,
-                    long_tp=base.long_tp, short_tp=base.short_tp,
-                )
             self.stdout.write(f"{code} {'создана' if created else 'обновлена'}: {title}, окна {base.code}")
         self.stdout.write("Дальше: python manage.py sync_bars — догрузит секонды за ~30 дней,")
         self.stdout.write("потом python manage.py build_spread и перезапуск run_live.")

@@ -137,7 +137,7 @@ def _points(pair, start="", end="", basis="close", rows=None, model=Candle):
         legs = _calendar_legs(pair, codes, since, model)
     elif pair.nymex:
         legs = _nymex_legs(pair, codes, since, model)
-    elif pair.foreign_source != "TRI" and not pair.cross and not pair.listed and not pair.ngnymex and not pair.spotfx:
+    elif pair.foreign_source != "TRI" and not pair.cross and not pair.listed and not pair.ngnymex and not pair.spotfx and not pair.cocoa:
         scale = pair.future_scale or 1
         perp = Instrument.objects.filter(pair=pair, code=pair.perp_code).first()
         if perp is not None:
@@ -495,9 +495,11 @@ def _subtitle(pair):
         from market.cross import CROSS
         return f"{CROSS[pair.code]['note']}, третья нога CME, справедливый 0"
     if pair.spotfx:
-        from market.spotfx import SPOTFX
+        from market.spotfx import SPOTFX, tickers
         spec = SPOTFX[pair.code]
-        return f"{spec['note']}, третья нога спот {spec['spot']}, справедливый 0"
+        return f"{spec['note']}, спот {' × '.join(tickers(pair.code))}, справедливый 0"
+    if pair.cocoa:
+        return "пункты Si: курс в какао (руб/кг ÷ $/т) против Si; ICE — CC@IFUS, последняя цена, склейка после 1-го рабочего дня месяца CC, справедливый 0"
     if pair.listed:
         return "календарь биржи одним инструментом, $/MMBtu, уровни в $/MMBtu"
     if pair.ngnymex:
@@ -566,7 +568,7 @@ def _rate_label(pair):
         return "EWMA14 фандинга"
     if pair.nymex:
         return "BR MOEX − BZ NYMEX"
-    if pair.cross or pair.listed or pair.ngnymex or pair.spotfx:
+    if pair.cross or pair.listed or pair.ngnymex or pair.spotfx or pair.cocoa:
         return pair.title
     if pair.crypto:
         return "справедливый 0"

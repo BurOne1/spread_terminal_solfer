@@ -13,12 +13,6 @@ from market.brent import ensure_window, windows
 from market.models import Pair
 
 CODE = "BRNYMEX"
-LEVELS = {
-    "long_levels": {"signed": True, "values": [-0.001]},
-    "short_levels": {"signed": True, "values": [0.001]},
-    "long_tp": {"signed": True, "values": [0.00025]},
-    "short_tp": {"signed": True, "values": [-0.00025]},
-}
 
 
 class Command(BaseCommand):
@@ -47,8 +41,6 @@ class Command(BaseCommand):
                 "active": True,
             },
         )
-        if created:
-            Pair.objects.filter(pk=pair.pk).update(**LEVELS)
         self.stdout.write(f"{CODE} {'создана' if created else 'обновлена'}")
         now = datetime.now(timezone.utc)
         for row in windows(now - timedelta(days=60), now + timedelta(days=31 * options["months"])):

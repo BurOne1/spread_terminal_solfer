@@ -111,6 +111,8 @@ def _rebuild_one(pair, since):
         return _rebuild_cross(pair, since)
     if pair.spotfx:
         return _rebuild_spotfx(pair, since)
+    if pair.cocoa:
+        return _rebuild_cocoa(pair, since)
     if pair.listed:
         return _rebuild_listed(pair, since)
     if pair.ngnymex:
@@ -148,11 +150,14 @@ def _dependencies():
     from market.spotfx import SOURCE, SPOTFX, deps as spot_deps
     spot_fx = Pair.objects.filter(active=True, foreign_source=SOURCE, code__in=list(SPOTFX)).values_list("code", flat=True)
     deps.update({code: spot_deps(code) for code in spot_fx})
+    # Какао: свои CC и ICE, Si — у пары USD.
+    deps.update({code: (code, "USD") for code in Pair.objects.filter(active=True, foreign_source="ICECC").values_list("code", flat=True)})
     spot = Pair.objects.filter(active=True, code__in=list(TRI_SPOT_DEPS)).values_list("code", flat=True)
     deps.update({code: TRI_SPOT_DEPS[code] for code in spot})
     rows = Pair.objects.filter(active=True).exclude(base="").values_list("code", "base", "foreign_source")
     for code, base, source in rows:
-        deps[code] = TRI_DEPS.get(base, (base,)) if source == "TRI" else (base,)
+        if source != SOURCE:
+            deps[code] = TRI_DEPS.get(base, (base,)) if source == "TRI" else (base,)
     return deps
 
 
@@ -586,35 +591,53 @@ def _rebuild_cross(pair, since=None):
     return _store(pair, rows, since)
 
 
+def _spot_product(series, ts, limit):
+    opened = closed = 1
+    for bars, times in series:
+        prices = bars.get(ts)
+        if prices is None:
+            index = bisect.bisect_left(times, ts)
+            if not index or ts - times[index - 1] > limit:
+                return None
+            last = bars[times[index - 1]][1]
+            prices = (last, last)
+        opened *= prices[0]
+        closed *= prices[1]
+    return opened, closed
+
+
 def _rebuild_spotfx(pair, since=None):
-    """a × спот × mult − c, как _rebuild_cross, но третья нога — спот USDCNY или EURUSD.
+    """a × курс × mult − c. Для CR/Eu курс равен USDCNY × EURUSD.
 
     Окна — кварталы c у её пары (Si у USD, Eu у EUR), a — квартал того же месяца
-    (склейка в пределах недели). Часы задают ноги Мосбиржи; если в часе нет
+    (склейка в пределах недели). На секондах цены обеих ног следующего квартала.
+    Часы задают ноги Мосбиржи; если в часе нет
     котировки спота, берётся последняя не старше CROSS_FILL (на 5 мин — FILL_M5).
     """
-    from market.spotfx import SPOTFX
+    from market.spotfx import SPOTFX, tickers
 
     spec = SPOTFX.get(pair.code)
     if spec is None:
         return 0
-    spot = Instrument.objects.filter(pair=pair, code=spec["spot"]).first()
+    required = tickers(pair.code)
+    spots = list(Instrument.objects.filter(code__in=required))
     owners = {code: Pair.objects.filter(code=code).first() for code in (spec["a_owner"], spec["c_owner"])}
-    if spot is None or None in owners.values():
+    if len(spots) != len(required) or None in owners.values():
         return 0
     load_from = _load_from(since)
-    windows = _traded(_quarters(owners[spec["c_owner"]], load_from))
+    quarters = _quarters(owners[spec["c_owner"]], load_from)
+    windows = _traded(_seconds(quarters) if pair.base else quarters)
     a_quarters = _traded(_quarters(owners[spec["a_owner"]], load_from))
     if not windows or not a_quarters:
         return 0
-    spot_bars = _ohlc_many([spot], load_from)[spot.id]
-    spot_times = sorted(spot_bars)
+    spot_rows = _ohlc_many(spots, load_from)
+    spot_series = [(bars, sorted(bars)) for bars in spot_rows.values()]
     limit = FILL_M5 if _m5() else CROSS_FILL
     mult = spec["mult"]
     rows = []
     for window in windows:
         roll = window["roll_at"]
-        near = [row for row in a_quarters if abs(row["expires"] - roll) <= timedelta(days=7)]
+        near = [row for row in a_quarters if abs(row["expires"] - window["expires"]) <= timedelta(days=7)]
         if not near:
             continue
         a_bars, c_bars = near[0]["bars"], window["bars"]
@@ -625,15 +648,67 @@ def _rebuild_spotfx(pair, since=None):
                 continue
             if ts >= roll or not _common_hour(ts):
                 continue
-            b = spot_bars.get(ts)
+            b = _spot_product(spot_series, ts, limit)
             if b is None:
-                index = bisect.bisect_left(spot_times, ts)
-                if index == 0 or ts - spot_times[index - 1] > limit:
-                    continue
-                last = spot_bars[spot_times[index - 1]][1]
-                b = (last, last)
+                continue
             a, c = a_bars[ts], c_bars[ts]
             synthetic = [float(a[index]) * float(b[index]) * mult for index in (0, 1)]
+            raw_open, raw = synthetic[0] - float(c[0]), synthetic[1] - float(c[1])
+            rows.append(SpreadBar(
+                pair=pair, ts=ts, contract_id=window["id"],
+                future_close=money(synthetic[1]), perp_close=money(float(c[1])), spot=money(float(c[1])),
+                raw_spread=money(raw), days_left=_days(roll, ts)[0], ruonia=None, foreign_rate=money(float(b[1])),
+                fair=money(0.0), spread_rate=money(raw), raw_open=money(raw_open), rate_open=money(raw_open),
+            ))
+    return _store(pair, rows, since)
+
+
+def _rebuild_cocoa(pair, since=None):
+    """CC MOEX × 1 000 000 / CC@IFUS − Si в пунктах Si, в часы, когда торговали CC и Si.
+
+    Окна — контракты CC Мосбиржи пары (market/cocoa.py), склейка после первого рабочего дня
+    их месяца. CC@IFUS — виртуальная нога: последняя известная цена любой давности (_spot_ohlc).
+    Si — первый квартал пары USD с экспирацией после склейки окна. fair = 0; spot — цена Si.
+    """
+    from market import cocoa
+
+    owner = Pair.objects.filter(code="USD").first()
+    ice = Instrument.objects.filter(pair=pair, code=cocoa.ICE_CODE).first()
+    if owner is None or ice is None:
+        return 0
+    load_from = _load_from(since)
+    windows = _traded(_quarters(pair, load_from))
+    si_quarters = _traded(_quarters(owner, load_from))
+    if not windows or not si_quarters:
+        return 0
+    ice_bars = _spot_ohlc(ice, load_from)
+    ice_times = sorted(ice_bars)
+    rows = []
+    for window in windows:
+        si = cocoa.si_for(window["roll_at"], si_quarters)
+        if si is None:
+            continue
+        roll = window["roll_at"]
+        cc_bars, si_bars = window["bars"], si["bars"]
+        for ts in sorted(set(cc_bars) & set(si_bars)):
+            if since is not None and ts < since:
+                continue
+            if window["listed_at"] is not None and ts < window["listed_at"]:
+                continue
+            if ts >= roll:
+                continue
+            index = bisect.bisect_right(ice_times, ts)
+            if index == 0:
+                continue
+            # CC@IFUS до склейки — ещё прошлый ICE-месяц: в новом окне ждём его первую свечу.
+            opened = window["listed_at"]
+            if _span() is None and opened is not None and ice_times[index - 1] < opened:
+                continue
+            b = ice_bars.get(ts) or (ice_bars[ice_times[index - 1]][1],) * 2
+            if not float(b[1]) or not float(b[0]):
+                continue
+            a, c = cc_bars[ts], si_bars[ts]
+            synthetic = [float(a[i]) * cocoa.MULT / float(b[i]) for i in (0, 1)]
             raw_open, raw = synthetic[0] - float(c[0]), synthetic[1] - float(c[1])
             rows.append(SpreadBar(
                 pair=pair, ts=ts, contract_id=window["id"],

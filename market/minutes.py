@@ -64,6 +64,12 @@ def current_instruments(now=None, pair_code=""):
                      .exclude(finam_symbol="").order_by("roll_at")[:2])
             for item in ahead:
                 found.setdefault(item.id, (item, pair))
+        if pair.cocoa:
+            # CC@IFUS — непрерывная нога без склейки: в выборку «впереди» она не попадает.
+            from market.cocoa import ICE_CODE
+            ice = Instrument.objects.filter(pair=pair, code=ICE_CODE).exclude(finam_symbol="").first()
+            if ice is not None:
+                found.setdefault(ice.id, (ice, pair))
         for code in dict.fromkeys(code for code in (pair.perp_code, pair.spot_code) if code):
             item = Instrument.objects.filter(code=code).exclude(finam_symbol="").first()
             if item is not None:

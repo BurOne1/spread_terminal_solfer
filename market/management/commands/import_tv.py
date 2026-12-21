@@ -189,16 +189,16 @@ def _spot_fx(name):
     """Спот USDCNY / EURUSD пар CRSISPOT, SIEUSPOT по тикеру в имени файла, иначе None."""
     from market import spotfx
     upper = name.upper().replace("/", "").replace(":", "_")
-    for pair_code, spec in spotfx.SPOTFX.items():
-        if spec["spot"] not in upper:
+    for ticker, pair_code in spotfx.SPOT_OWNERS.items():
+        if ticker not in upper:
             continue
-        instrument = Instrument.objects.filter(code=spec["spot"]).first()
+        instrument = Instrument.objects.filter(code=ticker).first()
         if instrument is not None:
-            return instrument, spec["spot"], None, instrument.pair.code if instrument.pair else ""
+            return instrument, ticker, None, instrument.pair.code if instrument.pair else ""
         pair = Pair.objects.filter(code=pair_code).first()
         if pair is None:
-            return None, spec["spot"], None, ""
-        return None, spec["spot"], (lambda: spotfx.ensure(pair)), pair.code
+            return None, ticker, None, ""
+        return None, ticker, (lambda: spotfx.ensure(pair)), pair.code
     return None
 
 

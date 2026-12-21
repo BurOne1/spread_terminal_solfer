@@ -51,6 +51,18 @@ class Command(BaseCommand):
                         f"{row['listed_at']:%Y-%m-%d} → {row['roll_at']:%Y-%m-%d}"
                     )
                 continue
+            if pair.cocoa:
+                from market import cocoa
+                client = _client()
+                try:
+                    rows = cocoa.ensure(pair, start, end, client=client, update=True)
+                finally:
+                    if client is not None:
+                        client.close()
+                self.stdout.write(f"{pair.code}: окон {len(rows)}, склейка после 1-го рабочего дня месяца CC Мосбиржи (или по экспирации, если раньше)")
+                for row in rows:
+                    self.stdout.write(f"  {row['code']} {row['symbol']} {row['listed_at']:%Y-%m-%d} → {row['roll_at']:%Y-%m-%d %H:%M}")
+                continue
             if pair.spotfx:
                 from market import spotfx
                 spec = spotfx.SPOTFX[pair.code]

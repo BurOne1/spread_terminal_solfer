@@ -520,7 +520,7 @@ class TriangleSpotTests(TestCase):
         self.assertEqual((spot.kind, spot.pair.code), ("spot", "SILVER"))
         pair = Pair.objects.get(code="TRISVS")
         self.assertEqual((pair.perp_code, pair.lot, pair.quarters_code, pair.long_levels["values"], pair.viewer),
-                         ("SLVRUB_TOM", 10, "TRISV", [-0.004], True))
+                         ("SLVRUB_TOM", 10, "TRISV", [], True))
         candle(perp, BEFORE_ROLL, Decimal("118"), Decimal("119"))
         candle(spot, BEFORE_ROLL, Decimal("118.5"), Decimal("118.8"))
         self.assertEqual(rebuild.rebuild_spread("TRISVS"), 1)
@@ -962,6 +962,72 @@ class SpotFxTests(TestCase):
         rebuild.mark_dirty("CNY", ts)
         self.assertIn("CRSISPOT", rebuild.flush_dirty())
 
+    def test_cross_rates_and_second_contracts_on_all_frames(self):
+        from importlib import import_module
+
+        from django.apps import apps
+        from django.db import connection
+
+        from charts import frames
+        from market import spotfx
+        from market.models import MinuteCandle
+
+        eur = Pair.objects.create(code="EUR", title="Eu", future_root="Eu")
+        front = Pair.objects.create(code="SIEUSPOT", foreign_source="SPOTFX", spot_code="EURUSD")
+        spotfx.ensure(front)
+        register = import_module("market.migrations.0015_spot_crosses").register_pairs
+        editor = SimpleNamespace(connection=connection)
+        register(apps, editor)
+        register(apps, editor)
+        ts = datetime(2026, 11, 10, 10, tzinfo=UTC)
+        prices = [(self.cr, 12), (self.si, 80000), (self.spot, 7),
+                  (Instrument.objects.get(code="EURUSD"), Decimal("1.2"))]
+        for owner, code, price, roll in (
+            (eur, "EuZ2026", 95000, self.si.roll_at),
+            (eur, "EuH2027", 97000, self.si.roll_at + timedelta(days=91)),
+            (self.usd, "SiH2027", 81000, self.si.roll_at + timedelta(days=91)),
+            (self.cny, "CRH2027", 13, self.cr.roll_at + timedelta(days=91)),
+        ):
+            instrument = Instrument.objects.create(pair=owner, code=code, kind="future",
+                                                   listed_at=self.si.listed_at if roll == self.si.roll_at else self.si.roll_at, roll_at=roll)
+            prices.append((instrument, price))
+        for instrument, price in prices:
+            for model in (MinuteCandle, Candle):
+                model.objects.create(instrument=instrument, ts=ts, open=price, high=price, low=price, close=price)
+        for code, expected, contract in (
+            ("CREUSPOT", 5800, "EuZ2026"), ("CRSISPOT2", 10000, "SiZ2026"),
+            ("SIEUSPOT2", 200, "EuZ2026"), ("CREUSPOT2", 12200, "EuZ2026"),
+        ):
+            pair = Pair.objects.get(code=code)
+            for frame in ("H1", "M5"):
+                self.assertEqual(rebuild.rebuild_spread(code, frame=frame), 1)
+            for frame in frames.MINUTES:
+                row, = frames.rows(pair, frame)
+                self.assertEqual((row.raw_open, row.raw_spread, row.contract__code), (expected, expected, contract))
+                result = self.client.get("/api/spread/", {
+                    "pair": code, "tf": frame, "from": contract, "to": contract,
+                }).json()
+                self.assertEqual((result["pair"], result["points"][0]["raw"]), (code, expected))
+                for key in ("long", "short", "long_tp", "short_tp"):
+                    self.assertEqual(result["levels"][key], [])
+        # После склейки H становится фронтом, M — новым секондом.
+        after_roll = datetime(2026, 12, 18, 10, tzinfo=UTC)
+        for owner, code, price in ((self.cny, "CRM2027", 14), (eur, "EuM2027", 98000)):
+            instrument = Instrument.objects.create(pair=owner, code=code, kind="future",
+                                                   listed_at=self.si.roll_at + timedelta(days=91),
+                                                   roll_at=self.si.roll_at + timedelta(days=182))
+            candle(instrument, after_roll, price, price)
+        for instrument, price in prices:
+            candle(instrument, after_roll, price, price)
+        for code, expected in (("CREUSPOT", 12200), ("CREUSPOT2", 19600)):
+            rebuild.rebuild_spread(code, since=after_roll)
+            bar = SpreadBar.objects.get(pair__code=code, ts=after_roll)
+            self.assertEqual((bar.raw_spread, bar.contract.code), (expected, "EuH2027"))
+        dependencies = rebuild._dependencies()["CREUSPOT2"]
+        self.assertTrue({"CRSISPOT", "SIEUSPOT", "CNY", "EUR"}.issubset(dependencies))
+        self.spot.refresh_from_db()
+        self.assertEqual(self.spot.pair_id, self.pair.pk)
+
     def test_check_quotes_go_to_book_once(self):
         from unittest import mock
 
@@ -1009,3 +1075,76 @@ class SpotLookbackTests(TestCase):
         self.assertEqual(rows, {friday: (Decimal("12.300000"), Decimal("12.300500"))})
         self.assertEqual(rebuild._ohlc(spot, load_from), {})
         self.assertEqual(rebuild.LOOKBACK, timedelta(days=4))
+
+
+class CocoaTests(TestCase):
+    """CCSI: CC MOEX × 1 000 000 / CC@IFUS − Si (market/cocoa.py)."""
+
+    def test_roll_after_first_business_day(self):
+        from datetime import date
+
+        from market import cocoa
+        # Склейка — вечер первого рабочего дня месяца контракта Мосбиржи.
+        self.assertEqual(cocoa.first_business_day(2026, 11), date(2026, 11, 2))
+        self.assertEqual(cocoa.first_business_day(2027, 8), date(2027, 8, 2))  # 1.08.2027 — воскресенье
+        rows = cocoa.windows(datetime(2026, 12, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))
+        self.assertEqual([(row["code"], row["symbol"]) for row in rows], [("CCG2027", "CCG7@RTSX")])
+        self.assertEqual((rows[0]["listed_at"], rows[0]["roll_at"]),
+                         (datetime(2026, 11, 2, 23, 0, tzinfo=UTC), datetime(2027, 2, 1, 23, 0, tzinfo=UTC)))
+        # Мосбиржа истекает раньше — склейка по её экспирации (19:00 МСК).
+        early = cocoa.windows(datetime(2026, 12, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC), {"CCG7@RTSX": date(2027, 1, 29)})
+        self.assertEqual(early[0]["roll_at"], datetime(2027, 1, 29, 16, 0, tzinfo=UTC))
+
+    def test_spread_with_si_after_roll_and_stale_ice(self):
+        from market import cocoa, live
+        usd, _ = Pair.objects.get_or_create(code="USD", defaults={"title": "доллар", "future_root": "Si", "foreign_source": "DFEDTARU", "future_scale": 1000})
+        Instrument.objects.filter(code__in=["SiZ2026", "SiH2027"]).delete()
+        si_z = Instrument.objects.create(pair=usd, code="SiZ2026", finam_symbol="SiZ6@RTSX", kind="future",
+                                         listed_at=datetime(2026, 9, 17, tzinfo=UTC), roll_at=datetime(2026, 12, 17, 15, 45, tzinfo=UTC))
+        si_h = Instrument.objects.create(pair=usd, code="SiH2027", finam_symbol="SiH7@RTSX", kind="future",
+                                         listed_at=datetime(2026, 12, 17, 15, 45, tzinfo=UTC), roll_at=datetime(2027, 3, 18, 15, 45, tzinfo=UTC))
+        pair = Pair.objects.create(code="CCSI", title=cocoa.TITLE, future_root="CC", perp_code="", perp_symbol="", spot_code="", spot_symbol="", foreign_source=cocoa.SOURCE, lot=1)
+        # Ноги CJ от прежнего варианта — ensure их убирает.
+        Instrument.objects.create(pair=pair, code="CJH2027", finam_symbol="CJH27@XNYM", kind="foreign")
+        cocoa.ensure(pair, datetime(2026, 12, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC))
+        self.assertFalse(Instrument.objects.filter(code="CJH2027").exists())
+        cc = Instrument.objects.get(code="CCG2027")
+        ice = Instrument.objects.get(code=cocoa.ICE_CODE)
+        self.assertEqual((cc.pair, cc.finam_symbol, ice.finam_symbol, ice.kind, ice.roll_at), (pair, "CCG7@RTSX", "CC@IFUS", "foreign", None))
+        ts = datetime(2026, 11, 25, 10, 0, tzinfo=UTC)
+        candle(cc, ts, Decimal("492"), Decimal("495"))
+        candle(si_z, ts, Decimal("81900"), Decimal("82000"))
+        candle(si_h, ts, Decimal("83100"), Decimal("83200"))
+        # ICE — вчерашнее закрытие: виртуальная нога, давность не важна.
+        candle(ice, ts - timedelta(hours=20), Decimal("5990"), Decimal("6000"))
+        self.assertEqual(rebuild.rebuild_spread("CCSI"), 1)
+        bar = SpreadBar.objects.get(pair=pair)
+        # Si — SiH7: первый квартал после склейки окна (1.02.2027), а не фронт SiZ6.
+        self.assertAlmostEqual(float(bar.raw_spread), 495 * 1_000_000 / 6000 - 83200, places=3)
+        self.assertAlmostEqual(float(bar.raw_open), 492 * 1_000_000 / 6000 - 83100, places=3)
+        self.assertEqual((float(bar.fair), float(bar.foreign_rate), bar.contract.code), (0.0, 6000.0, "CCG2027"))
+        # Утро после склейки (2.11 23:00): последняя свеча ICE — ещё прошлого окна, бара нет.
+        morning = datetime(2026, 11, 3, 6, 0, tzinfo=UTC)
+        Candle.objects.filter(instrument=ice).delete()
+        candle(ice, datetime(2026, 11, 2, 18, 0, tzinfo=UTC), Decimal("5390"), Decimal("5392"))
+        for item, price in ((cc, "444"), (si_h, "83000")):
+            candle(item, morning, Decimal(price), Decimal(price))
+        rebuild.rebuild_spread("CCSI")
+        self.assertFalse(SpreadBar.objects.filter(pair=pair, ts=morning).exists())
+        candle(ice, morning + timedelta(hours=3), Decimal("5468"), Decimal("5469"))
+        candle(cc, morning + timedelta(hours=3), Decimal("446"), Decimal("446.8"))
+        candle(si_h, morning + timedelta(hours=3), Decimal("83100"), Decimal("83100"))
+        rebuild.rebuild_spread("CCSI")
+        self.assertTrue(SpreadBar.objects.filter(pair=pair, ts=morning + timedelta(hours=3)).exists())
+        rebuild._dirty.clear()
+        rebuild.mark_dirty("USD", ts)
+        self.assertIn("CCSI", rebuild.flush_dirty())
+        # Символы live: CC, CC@IFUS, Si после склейки окна; в ногах алертов CC@IFUS нет.
+        symbols = live.pair_symbols(pair, ts)
+        self.assertEqual(symbols[:2], ["CCG7@RTSX", "CC@IFUS"])
+        self.assertIn("SiH7@RTSX", symbols)
+        live._legs_cache.clear()
+        names = [leg.name for leg in live.pair_legs(pair, ts, memory=False)]
+        live._legs_cache.clear()
+        self.assertNotIn("CC", names)
+        self.assertIn("CCG7", names)

@@ -3,6 +3,11 @@
 from django.db import models
 
 
+def empty_strategy_levels():
+    """Явно пустой набор: старый формат [] включает исторические уровни по умолчанию."""
+    return {"signed": True, "values": []}
+
+
 class Pair(models.Model):
     """Торгуемая пара: юань сейчас, доллар потом.
 
@@ -10,7 +15,7 @@ class Pair(models.Model):
     Новая пара — строка здесь, не новая таблица.
     """
 
-    code = models.CharField(max_length=8, unique=True)
+    code = models.CharField(max_length=16, unique=True)
     title = models.CharField(max_length=64)
     future_root = models.CharField(max_length=8)
     perp_code = models.CharField(max_length=16)
@@ -27,10 +32,10 @@ class Pair(models.Model):
     # фронт базы, треугольник на секондах — тот же треугольник базы на вторых
     # контрактах. Пусто — пара на своих инструментах.
     base = models.CharField(max_length=8, blank=True)
-    long_levels = models.JSONField(default=list)
-    short_levels = models.JSONField(default=list)
-    long_tp = models.JSONField(default=list)
-    short_tp = models.JSONField(default=list)
+    long_levels = models.JSONField(default=empty_strategy_levels)
+    short_levels = models.JSONField(default=empty_strategy_levels)
+    long_tp = models.JSONField(default=empty_strategy_levels)
+    short_tp = models.JSONField(default=empty_strategy_levels)
     active = models.BooleanField(default=True)
     # Видна группе «Просмотр» (access/): её график и список пар только из таких.
     viewer = models.BooleanField("для просмотра", default=False)
@@ -68,6 +73,11 @@ class Pair(models.Model):
         return self.foreign_source == SOURCE and self.code in SPOTFX
 
     @property
+    def cocoa(self):
+        """CC MOEX × 1 000 000 / CC@IFUS − Si: какао Мосбиржи против ICE, см. market/cocoa.py."""
+        return self.foreign_source == "ICECC"
+
+    @property
     def ngnymex(self):
         """NG Мосбиржи минус NG NYMEX, см. market/ngnymex.py."""
         return self.foreign_source == "NGNYM"
@@ -94,7 +104,7 @@ class Pair(models.Model):
     @property
     def zero_fair(self):
         """Справедливое значение ноль: spread_rate = raw, фандинга нет."""
-        return self.nymex or self.cross or self.listed or self.ngnymex or self.spotfx
+        return self.nymex or self.cross or self.listed or self.ngnymex or self.spotfx or self.cocoa
 
     @property
     def tri_code(self):

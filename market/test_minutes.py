@@ -215,3 +215,48 @@ class HoursFromM5CommandTests(TestCase):
         added = Candle.objects.get(ts=day + timedelta(hours=1))
         self.assertEqual((added.open, added.high, added.low, added.close), (Decimal("12"), Decimal("13"), Decimal("11"), Decimal("12")))
         self.assertIn("итого дописано 1 часов", out.getvalue())
+
+
+class SyncPastTests(TestCase):
+    """sync_m5 --past: истёкшие контракты пары, только их окна, загрузка назад от конца окна."""
+
+    def test_expired_window_loaded_from_its_end(self):
+        from datetime import datetime, timedelta, timezone
+        from io import StringIO
+        from unittest import mock
+
+        from django.core.management import call_command
+        from django.test import override_settings
+
+        from market.models import Instrument, Pair
+
+        now = datetime.now(timezone.utc)
+        pair = Pair.objects.create(code="CCX", title="x", future_root="CC", perp_code="", perp_symbol="", spot_code="", spot_symbol="", foreign_source="NONE")
+        listed, roll = now - timedelta(days=150), now - timedelta(days=60)
+        old = Instrument.objects.create(pair=pair, code="CCQ2026", finam_symbol="CCQ6@RTSX", kind="future", listed_at=listed, roll_at=roll)
+        Instrument.objects.create(pair=pair, code="CCG2025", finam_symbol="CCG5@RTSX", kind="future",
+                                  listed_at=now - timedelta(days=600), roll_at=now - timedelta(days=500))
+        calls = []
+
+        class Fake:
+            def __init__(self, *args):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def bars(self, symbol, start, end, frame):
+                calls.append((symbol, start, end))
+                return []
+
+        with override_settings(FINAM_API_SECRET="test"), mock.patch("market.management.commands.sync_m5.FinamClient", Fake), \
+                mock.patch("market.minutes.PAUSE", 0):
+            call_command("sync_m5", "--pair", "CCX", "--past", "400", stdout=StringIO())
+        mine = [call for call in calls if call[0] == "CCQ6@RTSX"]
+        # Первое окно запроса — от конца окна контракта (+1 день), а не от сегодня; старше --past не берётся.
+        self.assertEqual(mine[0][2], roll + timedelta(days=1))
+        self.assertFalse([call for call in calls if call[0] == "CCG5@RTSX"])
+        self.assertEqual(old.roll_at, roll)

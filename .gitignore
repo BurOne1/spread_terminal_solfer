@@ -5,8 +5,8 @@ __pycache__/
 db.sqlite3
 .env
 .idea/
-.claudeignore
+.agentignore
 var/
 staticfiles/
 file_add_data/
-
+agent.md

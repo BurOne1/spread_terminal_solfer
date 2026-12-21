@@ -16,15 +16,6 @@ from django.core.management.base import BaseCommand
 from market.models import Pair
 
 
-def levels(pct, tp):
-    return {
-        "long_levels": {"signed": True, "values": [-pct]},
-        "short_levels": {"signed": True, "values": [pct]},
-        "long_tp": {"signed": True, "values": [tp]},
-        "short_tp": {"signed": True, "values": [-tp]},
-    }
-
-
 SPECS = (
     {"code": "BTCMOEX", "title": "BT − BTCUSDF", "root": "BT", "perp": "BTCUSDF"},
     {"code": "ETHMOEX", "title": "EH − ETHUSDF", "root": "EH", "perp": "ETHUSDF"},
@@ -51,10 +42,7 @@ class Command(BaseCommand):
                 "future_scale": 1,
                 "active": True,
             }
-            pair, created = Pair.objects.get_or_create(code=spec["code"], defaults={**defaults, **levels(0.005, 0.001)})
-            if not created:
-                # Уровни, которые уже правили, не трогаем.
-                Pair.objects.filter(pk=pair.pk).update(**defaults)
+            pair, created = Pair.objects.update_or_create(code=spec["code"], defaults=defaults)
             mark = "создана" if created else "обновлена"
             self.stdout.write(f"пара {spec['code']} {mark}: {spec['title']}, месячные {spec['root']}, справедливый 0, $")
             call_command("ensure_contracts", pair=spec["code"])

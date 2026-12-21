@@ -24,7 +24,7 @@ import websockets
 from django.conf import settings
 from django.db import close_old_connections
 
-from market import cross, ngcal, ngnymex, spotfx
+from market import cocoa, cross, ngcal, ngnymex, spotfx
 from market.brent import front_symbols
 from market.finam import PERP_SYMBOL, SPOT_SYMBOL, FinamClient, FinamError, future_symbol, parse_decimal
 from market.minutes import bucket, hours_from_minutes, save_minutes
@@ -131,7 +131,12 @@ def pair_symbols(pair, now, owner=None, full=False):
     if pair.spotfx:
         # Кварталы — у USD, CNY, EUR; спот — не Finam, его опрашивает _fx.
         spec = spotfx.SPOTFX[pair.code]
-        return [symbol for code in (spec["a_owner"], spec["c_owner"]) for symbol in quarter_symbols(owner(code), now, 1)]
+        offset = 1 if pair.base else 0
+        return [symbol for code in (spec["a_owner"], spec["c_owner"])
+                for symbol in quarter_symbols(owner(code), now, offset + 1)[offset:]]
+    if pair.cocoa:
+        # CC Мосбиржи текущего окна, CC@IFUS, Si — первый квартал после склейки окна.
+        return cocoa.front_symbols(pair, now, owner)
     if pair.listed:
         return ngcal.front_symbols(pair, now)
     if pair.ngnymex:
@@ -233,10 +238,11 @@ def pair_legs(pair, now=None, memory=True):
     if cached is None or now - cached[0] > LEGS_TTL:
         symbols = [symbol for symbol in dict.fromkeys(pair_symbols(pair, now, full=True)) if symbol]
         instruments = [item for item in (find_instrument(symbol) for symbol in symbols) if item is not None]
+        if pair.cocoa:
+            # Нога ICE (CC@IFUS) — виртуальная: ни возраст, ни «сегодня», ни стакан алертов её не касаются.
+            instruments = [item for item in instruments if not cocoa.is_ice(item.finam_symbol)]
         if pair.spotfx:
-            spot = Instrument.objects.filter(code=spotfx.SPOTFX[pair.code]["spot"]).first()
-            if spot is not None:
-                instruments.append(spot)
+            instruments.extend(Instrument.objects.filter(code__in=spotfx.tickers(pair.code)))
         cached = (now, [(item.id, (item.finam_symbol or item.code).split("@")[0], item.finam_symbol) for item in instruments])
         _legs_cache[pair.code] = cached
     symbols = [symbol for _id, _name, symbol in cached[1] if symbol]
@@ -857,11 +863,8 @@ def _fx_once(seen, log=None):
     pairs = [pair for pair in Pair.objects.filter(active=True, foreign_source=spotfx.SOURCE) if pair.spotfx]
     if not url or not pairs:
         return 0
-    instruments = {}
-    for pair in pairs:
-        instrument = Instrument.objects.select_related("pair").filter(code=spotfx.SPOTFX[pair.code]["spot"]).first()
-        if instrument is not None:
-            instruments[instrument.code] = instrument
+    tickers = {ticker for pair in pairs for ticker in spotfx.tickers(pair.code)}
+    instruments = Instrument.objects.select_related("pair").in_bulk(tickers, field_name="code")
     if not instruments:
         return 0
     quotes = spotfx.new_quotes(spotfx.parse_check(spotfx.fetch(url), set(instruments)), seen)
