@@ -28,23 +28,35 @@ function saveSettings() {
 }
 
 const chart = LightweightCharts.createChart(byId('chart'), {
+  addDefaultPane: false,
   autoSize: true, timeScale: {timeVisible: true, secondsVisible: false, minBarSpacing: 0.02},
   crosshair: {mode: LightweightCharts.CrosshairMode.Normal},
   localization: {locale: 'ru-RU'}
 });
-const lines = [...names, pair.value].map((title, index) => {
-  const line = chart.addSeries(LightweightCharts.LineSeries, {
+const titles = [...names, pair.value];
+const panes = titles.map(() => chart.addPane());
+const heightsKey = 'spread-scores-pane-weights';
+let weights;
+try {weights = JSON.parse(localStorage.getItem(heightsKey));} catch {}
+if (Array.isArray(weights) && weights.length === panes.length &&
+    weights.every(weight => Number.isFinite(weight) && weight > 0) &&
+    Number.isFinite(weights.reduce((sum, weight) => sum + weight, 0))) {
+  panes.forEach((pane, index) => pane.setStretchFactor(weights[index]));
+}
+window.addEventListener('pagehide', () => {
+  try {localStorage.setItem(heightsKey, JSON.stringify(panes.map(pane => pane.getStretchFactor())));} catch {}
+});
+const lines = titles.map((title, index) => {
+  const line = panes[index].addSeries(LightweightCharts.LineSeries, {
     title, lineWidth: 2, priceLineVisible: false,
     priceFormat: {type: 'price', precision: 3, minMove: 0.001},
     autoscaleInfoProvider: () => ({priceRange: {minValue: -1, maxValue: 1}})
-  }, index);
+  });
   line.createPriceLine({price: 0, color: '#808489', lineWidth: 1, lineStyle: 2, axisLabelVisible: false});
   return line;
 });
-const labels = chart.panes().map(pane => {
-  pane.setStretchFactor(1);
-  return LightweightCharts.createTextWatermark(pane, {horzAlign: 'left', vertAlign: 'top', lines: []});
-});
+const labels = panes.map(pane =>
+  LightweightCharts.createTextWatermark(pane, {horzAlign: 'left', vertAlign: 'top', lines: []}));
 function labelPanes() {
   const color = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
   labels.forEach((label,i) => label.applyOptions({lines: [{
