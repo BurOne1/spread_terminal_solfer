@@ -71,7 +71,33 @@ byId('theme').onclick = () => {
   applyTheme();
 };
 
+const timeScale = chart.timeScale();
 let points = [], displayed = '', revision = 0, request;
+let updatingRange = false;
+const rangeKey = () => 'spread-scores-range-' + displayed;
+
+function saveRange(range) {
+  if (updatingRange || !displayed || !points.length || !range) return;
+  const index = Math.max(0, Math.min(points.length - 1, Math.floor(range.from)));
+  // Привязка к времени бара переживает появление новых свечей и изменение глубины истории.
+  const view = {time: points[index][0], from: range.from - index, to: range.to - index};
+  try {localStorage.setItem(rangeKey(), JSON.stringify(view));} catch {}
+}
+timeScale.subscribeVisibleLogicalRangeChange(saveRange);
+
+function restoreRange() {
+  let view;
+  try {view = JSON.parse(localStorage.getItem(rangeKey()));} catch {}
+  if (view && [view.time, view.from, view.to].every(Number.isFinite) && view.to > view.from) {
+    const index = timeScale.timeToIndex(view.time);
+    if (index !== null && index + view.to >= 0 && index + view.from < points.length) {
+      timeScale.setVisibleLogicalRange({from: index + view.from, to: index + view.to});
+      return;
+    }
+  }
+  timeScale.fitContent();
+}
+
 function draw() {
   const [a,b] = [[0,1],[1,2],[0,2]][pair.selectedIndex];
   const data = lines.map(() => []);
@@ -110,9 +136,14 @@ async function load(reset = false) {
     if (current !== revision) return;
     expiry.replaceChildren(...data.options.map(code=>new Option(code,code)));
     expiry.value = data.series; expiry.disabled = !data.options.length;
-    const fit = displayed !== data.series || !points.length;
-    points = data.points; displayed = data.series; draw();
-    if (points.length && fit) chart.timeScale().fitContent();
+    const restore = displayed !== data.series || !points.length;
+    updatingRange = true;
+    try {
+      points = data.points; displayed = data.series; draw();
+      if (points.length && restore) restoreRange();
+    } finally {
+      updatingRange = false;
+    }
     const last = points.at(-1);
     statusText.textContent = last ? points.length+' оценок · '+new Date(last[0]*1000).toISOString().slice(0,16).replace('T',' ')+' UTC'
       : data.series ? 'Общих баров: '+data.bars+' из '+(data.window+1)+' для первой оценки.' : 'Нет общей серии CR, Si и Eu.';
@@ -135,5 +166,5 @@ period.onchange = () => {
   if (!period.reportValidity()) {period.value = activePeriod; return;}
   activePeriod = Number(period.value); saveSettings(); draw();
 };
-byId('fit').onclick = () => chart.timeScale().fitContent();
+byId('fit').onclick = () => timeScale.fitContent();
 load(); setInterval(load,60000);
