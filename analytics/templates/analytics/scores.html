@@ -1,0 +1,46 @@
+{% load static %}
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Оценки контрактов</title>
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem('spread-theme') || 'dark'; } catch {}</script>
+  <script src="{% static 'charts/lightweight-charts.js' %}"></script>
+  <style>
+    :root {color-scheme:dark;--bg:#2b2b2b;--panel:#313335;--raised:#3c3f41;--ink:#d3d5d6;--muted:#a3a6a8;--line:#4e5254;--grid:#3d4042;--accent:#70a7df;--curve:#78b780}
+    :root[data-theme=light] {color-scheme:light;--bg:#f0f3fa;--panel:white;--raised:#f0f3fa;--ink:#131722;--muted:#626976;--line:#d1d4dc;--grid:#e8ebf2;--accent:#2962bf;--curve:#16825c}
+    :root {--pane-separator:#7696b3}
+    :root[data-theme=light] {--pane-separator:#537b9e}
+    * {box-sizing:border-box} body {margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 "Segoe UI",sans-serif}
+    nav,.toolbar,.summary {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    nav {padding:6px 12px;border-bottom:1px solid var(--line);background:var(--panel)}
+    nav strong {padding-right:14px;border-right:1px solid var(--line)} nav a,button {border-radius:4px;padding:6px 9px;color:inherit;text-decoration:none}
+    nav a:hover,button:hover {background:var(--raised)} nav a[aria-current] {color:var(--accent)}
+    button,select,input {font:inherit;color:inherit;accent-color:var(--accent)} button,select,input[type=number] {background:var(--raised);border:1px solid var(--line);border-radius:4px;padding:4px 7px}
+    button {cursor:pointer} nav button {margin-left:auto} main {padding:10px}
+    section {background:var(--panel);border:1px solid var(--line);border-radius:5px;overflow:hidden}
+    .toolbar,.summary {padding:9px 12px;border-bottom:1px solid var(--line);gap:10px 20px}
+    label {white-space:nowrap} input[type=number] {width:5.3em} input[type=range] {width:110px;vertical-align:middle}
+    .summary {font-variant-numeric:tabular-nums} .summary b {color:var(--curve)} #status {margin-left:auto;color:var(--muted)}
+    #chart {height:max(560px,calc(100dvh - 190px))} footer {color:var(--muted);padding:6px 12px;font-size:12px}
+  </style>
+</head>
+<body>
+<nav><strong>Оценки контрактов</strong><a href="/">Спреды</a><a href="/radar/">Радар</a><a href="/scores/" aria-current="page">Оценки</a><a href="/analytics/">Аналитика</a><button id="theme" title="Переключить тему">Тема</button></nav>
+<main><section>
+  <div class="toolbar">
+    <label>Серия <select id="expiry" disabled></select></label>
+    <label>Окно, бары <input type="range" id="slider" aria-label="Скользящее окно" min="2" max="5000" value="352"></label>
+    <input type="number" id="window-size" aria-label="Размер окна в барах M15" min="2" max="5000" value="352" required>
+    <label>Термы <select id="terms"><option>5</option><option selected>7</option></select></label>
+    <label><input id="smooth" type="checkbox" checked> EMA</label>
+    <label>Период EMA <input id="period" type="number" min="1" max="5000" value="14" required></label>
+    <label>Оценка спреда <select id="pair"><option>CR / Si</option><option>Si / Eu</option><option>CR / Eu</option></select></label>
+    <button id="fit" type="button">Вся история</button>
+  </div>
+  <div class="summary"><span>CR <b>—</b></span><span>Si <b>—</b></span><span>Eu <b>—</b></span><span id="status" role="status">Загрузка…</span></div>
+  <div id="chart" aria-label="Графики CR, Si, Eu и спреда оценок"></div>
+  <footer>Сырые оценки · закрытые M15 · UTC · центр тяжести · шкала от −1 до +1. Нижний график — половина разности оценок выбранных ног.</footer>
+</section></main>
+<script src="{% static 'analytics/scores.js' %}"></script>
+</body></html>
