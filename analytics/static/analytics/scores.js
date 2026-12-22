@@ -4,6 +4,29 @@ const expiry = byId('expiry'), size = byId('window-size'), slider = byId('slider
 const terms = byId('terms'), smooth = byId('smooth'), period = byId('period'), pair = byId('pair');
 const cards = document.querySelectorAll('.summary b'), statusText = byId('status');
 const names = ['CR', 'Si', 'Eu'];
+const settingsKey = 'spread-scores-settings';
+let saved;
+try {saved = JSON.parse(localStorage.getItem(settingsKey));} catch {}
+saved ??= {};
+
+for (const [input, value] of [[size, saved.window], [period, saved.period]]) {
+  if (Number.isInteger(value) && value >= Number(input.min) && value <= Number(input.max)) input.value = value;
+}
+slider.value = size.value;
+for (const [select, value] of [[terms, saved.terms], [pair, saved.pair]]) {
+  if (Array.from(select.options).some(option => option.value === value)) select.value = value;
+}
+if (typeof saved.ema === 'boolean') smooth.checked = saved.ema;
+period.disabled = !smooth.checked;
+let selected = typeof saved.series === 'string' && /^[HMUZ]\d{4}$/.test(saved.series) ? saved.series : '';
+let activeWindow = Number(size.value), activePeriod = Number(period.value);
+
+function saveSettings() {
+  const settings = {series: selected, window: activeWindow, terms: terms.value,
+    ema: smooth.checked, period: activePeriod, pair: pair.value};
+  try {localStorage.setItem(settingsKey, JSON.stringify(settings));} catch {}
+}
+
 const chart = LightweightCharts.createChart(byId('chart'), {
   autoSize: true, timeScale: {timeVisible: true, secondsVisible: false, minBarSpacing: 0.02},
   crosshair: {mode: LightweightCharts.CrosshairMode.Normal},
@@ -18,9 +41,10 @@ const lines = [...names, pair.value].map((title, index) => {
   line.createPriceLine({price: 0, color: '#808489', lineWidth: 1, lineStyle: 2, axisLabelVisible: false});
   return line;
 });
-const labels = chart.panes().map(pane => LightweightCharts.createTextWatermark(pane, {
-  horzAlign: 'left', vertAlign: 'top', lines: []
-}));
+const labels = chart.panes().map(pane => {
+  pane.setStretchFactor(1);
+  return LightweightCharts.createTextWatermark(pane, {horzAlign: 'left', vertAlign: 'top', lines: []});
+});
 function labelPanes() {
   const color = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
   labels.forEach((label,i) => label.applyOptions({lines: [{
@@ -47,8 +71,7 @@ byId('theme').onclick = () => {
   applyTheme();
 };
 
-let points = [], selected = '', displayed = '', revision = 0, request;
-let activeWindow = Number(size.value), activePeriod = Number(period.value);
+let points = [], displayed = '', revision = 0, request;
 function draw() {
   const [a,b] = [[0,1],[1,2],[0,2]][pair.selectedIndex];
   const data = lines.map(() => []);
@@ -77,6 +100,11 @@ async function load(reset = false) {
   try {
     const query = new URLSearchParams({series:selected, window:activeWindow, terms:terms.value});
     const response = await fetch('/api/scores/?'+query, {cache:'no-store', signal:request.signal});
+    if (current !== revision) return;
+    if (response.status === 400 && selected) {
+      selected = ''; saveSettings();
+      return load(reset);
+    }
     if (!response.ok) throw Error();
     const data = await response.json();
     if (current !== revision) return;
@@ -94,18 +122,18 @@ async function load(reset = false) {
 }
 function changeWindow() {
   if (!size.reportValidity()) {size.value = activeWindow; return;}
-  activeWindow = Number(size.value); slider.value = activeWindow; load(true);
+  activeWindow = Number(size.value); slider.value = activeWindow; saveSettings(); load(true);
 }
 slider.oninput = () => {size.value = slider.value;};
 slider.onchange = changeWindow;
 size.onchange = changeWindow;
-expiry.onchange = () => {selected = expiry.value; load(true);};
-terms.onchange = () => load(true);
-pair.onchange = () => {labelPanes(); draw();};
-smooth.onchange = () => {period.disabled = !smooth.checked; draw();};
+expiry.onchange = () => {selected = expiry.value; saveSettings(); load(true);};
+terms.onchange = () => {saveSettings(); load(true);};
+pair.onchange = () => {saveSettings(); labelPanes(); draw();};
+smooth.onchange = () => {period.disabled = !smooth.checked; saveSettings(); draw();};
 period.onchange = () => {
   if (!period.reportValidity()) {period.value = activePeriod; return;}
-  activePeriod = Number(period.value); draw();
+  activePeriod = Number(period.value); saveSettings(); draw();
 };
 byId('fit').onclick = () => chart.timeScale().fitContent();
 load(); setInterval(load,60000);
