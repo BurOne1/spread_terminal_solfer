@@ -9,9 +9,12 @@ open первого бара, крайние high/low, close последнег�
 """
 
 from collections import namedtuple
-from datetime import timezone
+from datetime import timedelta, timezone
 
-from market.models import Candle, MinuteCandle
+from django.core.cache import cache
+from django.utils.timezone import now
+
+from market.models import Candle, Instrument, MinuteCandle
 from strategy.models import SpreadBar, SpreadBarM5
 from strategy.params import NO_TRADE_BARS
 from strategy.runner import ROW_FIELDS, priced
@@ -68,6 +71,57 @@ def rows(pair, frame, codes=None, since=None):
     if frame in ("M15", "H4"):
         return aggregate_rows(found, MINUTES[frame])
     return found
+
+
+def _second_start(contract):
+    """Начало предыдущего фронта по реальным склейкам, при отсутствии записи — по календарю."""
+    opened = contract.listed_at
+    owner = contract.pair
+    previous = Instrument.objects.filter(pair=owner, kind=Instrument.Kind.FUTURE, roll_at=opened)
+    start = previous.values_list("listed_at", flat=True).first()
+    if start is not None:
+        return start
+
+    from market import brent, cocoa, cross, ngcal, ngnymex
+    from market.roll import btc_quarter_points, contract_points
+    left = opened - timedelta(days=180)
+    if owner.venue == "bybit":
+        windows = btc_quarter_points(owner.future_root, left, opened)
+    elif owner.cross:
+        windows = cross.windows(cross.CROSS[owner.code], left, opened)
+    elif owner.nymex:
+        windows = brent.windows(left, opened)
+    elif owner.cocoa:
+        windows = cocoa.windows(left, opened)
+    elif owner.listed:
+        windows = ngcal.windows(left, opened)
+    elif owner.ngnymex:
+        windows = ngnymex.windows(left, opened)
+    else:
+        windows = contract_points(owner, left, opened)
+    return next((row["listed_at"] for row in windows if row["roll_at"] == opened), None)
+
+
+def second_rows(pair, code, frame):
+    """Бары выбранного контракта до его перехода во фронт. Склеенный ряд в БД не меняется."""
+    from strategy.rebuild import history_bars
+
+    contract = Instrument.objects.select_related("pair").get(code=code)
+    if contract.listed_at is None or (frame == "M5" and pair.venue == "bybit"):
+        return []
+    start = _second_start(contract)
+    if start is None or start >= contract.listed_at or start > now():
+        return []
+
+    def calculate():
+        bars = history_bars(pair, contract.roll_at - start, since=start, until=contract.listed_at,
+                            frame=frame, contract_id=contract.pk)
+        return sorted((Row(bar.ts, code, bar.raw_spread, bar.spread_rate, bar.raw_open, bar.rate_open,
+                           bar.days_left, bar.spot, bar.fair, bar.future_close, bar.perp_close)
+                       for bar in bars), key=lambda row: row.ts)
+
+    key = f"spread-second:{pair.pk}:{contract.pk}:{frame}:{start.timestamp()}:{contract.listed_at.timestamp()}"
+    return cache.get_or_set(key, calculate, 30 if now() < contract.listed_at else 600)
 
 
 def _groups(items, minutes, ts_of, contract_of):

@@ -53,7 +53,7 @@ def history_span(pair):
     return HISTORY_MONTHLY if (pair.nymex or pair.listed or pair.ngnymex or pair.crypto) else HISTORY_QUARTERLY
 
 
-def history_bars(pair, span=None):
+def history_bars(pair, span=None, *, since=None, until=None, frame="H1", contract_id=None):
     """Бары пары с окнами от склейки − span до склейки, без записи в базу.
 
     Окна соседних контрактов перекрываются: у одного часа может быть
@@ -61,12 +61,19 @@ def history_bars(pair, span=None):
     """
     _history.span = span or history_span(pair)
     _history.rows = []
+    _history.until = until
+    _history.contract_id = contract_id
+    previous_frame = getattr(_frame, "value", "H1")
+    _frame.value = frame
     try:
-        _rebuild_one(pair, None)
+        _rebuild_one(pair, since)
         return _history.rows
     finally:
         _history.span = None
         _history.rows = None
+        _history.until = None
+        _history.contract_id = None
+        _frame.value = previous_frame
 
 
 def _span():
@@ -200,6 +207,8 @@ def _ohlc(instrument, load_from):
     if instrument is None:
         return {}
     rows = (MinuteCandle if _m5() else Candle).objects.filter(instrument=instrument)
+    if getattr(_history, "until", None) is not None:
+        rows = rows.filter(ts__lt=_history.until)
     if load_from is not None:
         rows = rows.filter(ts__gte=load_from)
     return {ts: (open_, close) for ts, open_, close in rows.values_list("ts", "open", "close")}
@@ -224,6 +233,8 @@ def _ohlc_many(instruments, load_from):
     if not found:
         return found
     rows = (MinuteCandle if _m5() else Candle).objects.filter(instrument_id__in=list(found))
+    if getattr(_history, "until", None) is not None:
+        rows = rows.filter(ts__lt=_history.until)
     if load_from is not None:
         rows = rows.filter(ts__gte=load_from)
     for instrument_id, ts, open_, close in rows.values_list("instrument_id", "ts", "open", "close"):
@@ -314,6 +325,8 @@ def _rebuild_pair(pair, since=None):
     spot = Instrument.objects.filter(pair=pair, code=pair.spot_code).first()
     spot_rows = _spot_ohlc(spot, load_from) if spot is not None else {}
     futures = _traded(_quarters(pair, load_from, scale))
+    if getattr(_history, "contract_id", None) is not None:
+        futures = [row for row in futures if row["id"] == _history.contract_id]
     if not futures:
         return 0
     funding = None
@@ -852,6 +865,8 @@ def _window_price(contracts, ts, roll=None):
                 price = contract["bars"].get(ts)
                 if price is not None:
                     return price, contract
+        if getattr(_history, "contract_id", None) is not None:
+            return None, None  # В истории выбранной серии нельзя подставлять соседний квартал.
     for contract in contracts:
         left = contract["listed_at"]
         if left is not None and ts < left:
@@ -1025,7 +1040,8 @@ def _rebuild_trigl(pair, since=None):
 def _store(pair, rows, since=None):
     """Без since — заменить ряд пары целиком, с since — только хвост."""
     if _span() is not None:
-        _history.rows.extend(rows)
+        wanted = _history.contract_id
+        _history.rows.extend(row for row in rows if wanted is None or row.contract_id == wanted)
         return len(rows)
     if not rows and since is None:
         return 0

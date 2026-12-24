@@ -652,7 +652,13 @@ def _spread_body(request, pair, version):
     if pair is not None:
         base = frames.base(frame)
         # 5м/15м — только бары окна; 1ч/4ч — вся история (стратегия идёт по ней, как раньше).
-        base_rows = frames.rows(pair, base, window if frame in frames.SHORT else None)
+        earlier = frames.second_rows(pair, window[0], base) if len(window) == 1 else []
+        base_rows = frames.rows(pair, base, window if earlier or frame in frames.SHORT else None)
+        if earlier:
+            # Для стратегии и агрегации нужен один и тот же ряд без параллельного фронта.
+            by_time = {row.ts: row for row in earlier}
+            by_time.update((row.ts, row) for row in base_rows)
+            base_rows = [by_time[ts] for ts in sorted(by_time)]
         points = _points(pair, start, end, options["basis"], base_rows, frames.candle_model(frame))
         rows = base_rows
         if frame != base:

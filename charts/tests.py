@@ -79,6 +79,45 @@ class CalendarApiTests(TestCase):
         self.assertEqual(next(row for row in body["pairs"] if row["code"] == "USD")["group"], "front")
 
 
+class SingleContractHistoryTests(TestCase):
+    def test_second_prices_only_for_single_contract_on_all_frames(self):
+        from datetime import timedelta
+        from django.core.cache import cache
+        from market.models import Candle, Instrument, MinuteCandle
+        from strategy.tests import BEFORE_ROLL, AFTER_ROLL
+        from charts import views
+
+        usd, _, quarters = make_usd()
+        perp = Instrument.objects.create(pair=usd, kind="perp", code=usd.perp_code)
+        boundary = quarters["SiZ2026"].listed_at
+        start = boundary.replace(minute=0) + timedelta(hours=1)
+        before = start - timedelta(hours=1)
+        for ts in (before, start, BEFORE_ROLL, AFTER_ROLL):
+            Candle.objects.create(instrument=perp, ts=ts, open=94, high=95, low=94, close=95)
+            for inst, price in ((perp, 95), (quarters["SiZ2026"], 95500), (quarters["SiH2027"], 97800)):
+                MinuteCandle.objects.create(instrument=inst, ts=ts, open=price, high=price, low=price, close=price)
+        for ts in (before, start):
+            Candle.objects.create(instrument=quarters["SiH2027"], ts=ts, open=97200, high=97800, low=97200, close=97800)
+        for frame in ("H1", "M5"):
+            rebuild_spread("USD", frame=frame)
+        from charts.frames import MINUTES, floor
+        from strategy.models import SpreadBarM5
+        for model in (SpreadBar, SpreadBarM5):
+            self.assertFalse(model.objects.filter(pair=usd, contract=quarters["SiH2027"], ts__lt=AFTER_ROLL).exists())
+        cache.clear()
+        views._spread_cache.clear()
+        for frame in ("M5", "M15", "H1", "H4"):
+            query = {"pair": "USD", "from": "SiH2027", "to": "SiH2027", "tf": frame}
+            single = self.client.get("/api/spread/", query).json()["points"]
+            self.assertEqual([p["contract"] for p in single], ["SiH2027"] * 3)
+            self.assertEqual(single[0]["t"], floor(start, MINUTES[frame]).isoformat())
+            self.assertAlmostEqual(single[0]["raw"], 2.8)
+            self.assertAlmostEqual(single[-2]["raw"], 2.8)
+            query["from"] = "SiZ2026"
+            combined = self.client.get("/api/spread/", query).json()["points"]
+            self.assertEqual([p["contract"] for p in combined if p["contract"] == "SiH2027"], ["SiH2027"])
+
+
 class SpreadEtagTests(TestCase):
     def setUp(self):
         from charts import views
